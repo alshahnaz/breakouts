@@ -353,7 +353,7 @@ def biz_update(j, data, nif, gold, PR):
         add = [s for s in r.sort_values().index if s not in keep][:B_N - len(keep)]
         return keep + add, ok
     ist_today = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=5, minutes=30)).date()
-    settled = pd.Timestamp(last).date() < ist_today        # review only on next-morning data (Yahoo's evening data can be incomplete)
+    settled = first < last or pd.Timestamp(last).date() < ist_today   # review-day prices must be final (a later day exists, or it's the next morning)
     new_review = settled and first >= pd.Timestamp(B_START) and b["last"] != dstr(first) and first in PR.index
     if new_review:
         tot = value(first) if b["started"] else B_CAP
