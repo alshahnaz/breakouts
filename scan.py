@@ -115,10 +115,12 @@ P_N, P_BUF, P_MINTURN, P_BAND = 20, 2, 10.0, 4.0   # stocks, keep-buffer, min tu
 def pf_ranks(data):
     C = pd.DataFrame({s: d.Close for s, d in data.items()}).sort_index()
     H = pd.DataFrame({s: d.High for s, d in data.items()}).reindex(C.index)
-    T = pd.DataFrame({s: d.Close * d.Volume for s, d in data.items()}).reindex(C.index).rolling(20, min_periods=15).mean()
+    TT = pd.DataFrame({s: d.Close * d.Volume for s, d in data.items()}).reindex(C.index)
+    T = TT.rolling(20, min_periods=15).mean()
+    Tmed = TT.rolling(20, min_periods=15).median()      # guards against one-day volume glitches in the data
     vol = C.pct_change(fill_method=None).rolling(126).std() * np.sqrt(250)
     m12 = C.shift(21) / C.shift(252) - 1
-    ok = (T >= P_MINTURN * 1e7) & (C > 20) & (C > C.rolling(200).mean()) & (C / H.rolling(252, min_periods=200).max() >= 0.75) & vol.notna() & m12.notna()
+    ok = (T >= P_MINTURN * 1e7) & (Tmed >= P_MINTURN * 0.5e7) & (C > 20) & (C > C.rolling(200).mean()) & (C / H.rolling(252, min_periods=200).max() >= 0.75) & vol.notna() & m12.notna()
     return (m12 / vol).where(ok).rank(axis=1, ascending=False, method="first"), m12
 
 
@@ -330,8 +332,9 @@ def get_gold():
 def biz_update(j, data, nif, gold, PR):
     dstr = lambda ts: str(pd.Timestamp(ts).date())
     b = j.get("biz")
-    if not b or b.get("v") != 1:
-        b = j["biz"] = {"v": 1, "started": None, "last": None, "cash": B_CAP, "cash_date": None, "hold": {}, "gold_qty": 0.0,
+    old = b if b and b.get("v") == 1 else None
+    if not b or b.get("v") != 2:                  # v2: Dec-1 review redone on settled next-morning data
+        b = j["biz"] = {"v": 2, "prev_picks": (old["log"][0]["picks"] if old and old.get("log") else None), "started": None, "last": None, "cash": B_CAP, "cash_date": None, "hold": {}, "gold_qty": 0.0,
                         "log": [], "nav": [], "emailed": None}
     nd = nif.Close; n200 = nd.rolling(200).mean()
     last = nd.index[-1]
@@ -349,7 +352,9 @@ def biz_update(j, data, nif, gold, PR):
         keep = [s for s in held if s in r.index and r[s] <= B_N * B_BUF]
         add = [s for s in r.sort_values().index if s not in keep][:B_N - len(keep)]
         return keep + add, ok
-    new_review = first >= pd.Timestamp(B_START) and b["last"] != dstr(first) and first in PR.index
+    ist_today = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=5, minutes=30)).date()
+    settled = pd.Timestamp(last).date() < ist_today        # review only on next-morning data (Yahoo's evening data can be incomplete)
+    new_review = settled and first >= pd.Timestamp(B_START) and b["last"] != dstr(first) and first in PR.index
     if new_review:
         tot = value(first) if b["started"] else B_CAP
         if not b["started"]: b["started"] = dstr(first)
@@ -407,8 +412,11 @@ def biz_email(j, B):
             f"<p>Nifty {L['nifty']} vs 200-day average {L['n200']} → <b>{L['mode']}</b></p>"
             + (f"<p><b>Do this at tomorrow's open:</b></p><table border=1 cellpadding=6 style='border-collapse:collapse'><tr><th>Action</th><th>Stock</th><th>Qty</th><th>Price ref</th><th>Amount</th></tr>{rows}</table>" if L["actions"] else "<p>No changes this month.</p>")
             + f"<p>Holdings after the review:</p><ul>{hold}<li>GOLDBEES: {B['gold']['qty']} units</li></ul><p>Next review: {B['next_review']}.</p><p><a href='https://alshahnaz.github.io/breakouts/'>Open the app</a></p>")
-    if send_mail(f"Monthly review {L['date']}: " + (", ".join(f"{a['do']} {a['sym']}" for a in L["actions"]) or "no changes"), html):
-        b["emailed"] = L["date"]
+    if b.get("prev_picks") and not b.get("corr_sent"):
+        html = (f"<p><b>CORRECTION.</b> The earlier email for this review listed {', '.join(b['prev_picks'])}. It was made from incomplete "
+                f"evening data. Redone on final prices, the plan is below – please follow this one.</p>") + html
+    if send_mail(("CORRECTED " if b.get("prev_picks") and not b.get("corr_sent") else "") + f"Monthly review {L['date']}: " + (", ".join(f"{a['do']} {a['sym']}" for a in L["actions"]) or "no changes"), html):
+        b["emailed"] = L["date"]; b["corr_sent"] = True
 
 
 def reminder():
